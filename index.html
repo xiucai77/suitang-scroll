@@ -3687,13 +3687,13 @@ window.I18N_TR = Object.assign(window.I18N_TR || {}, {
 </script>
 <script>
 /* ============================================================
- * 《展览：隋唐》i18n 语言层（中 / EN 切换）
- * 设计：零侵入渲染层——用「中文片段 → 英文」映射表 + MutationObserver
- *       在 DOM 落地后做片段替换；中文模式零开销（不装 observer）。
- * 范围：UI 文案 / 术语 / 命途 / 校验消息 / 回放结算 / 卡牌名称简介 / 提示属性。
+ * 《展览：隋唐》i18n 语言层（中 / EN 切换）— 性能优化版
+ * 设计：零侵入渲染层——「中文片段 → 英文」映射表 + MutationObserver，
+ *       只翻译「本次新增/变化的 DOM 节点」（增量），合并正则单遍扫描 + 结果缓存；
+ *       观察回调在微任务时机同步执行，先于浏览器绘制，整页重绘也不闪现中文。
+ * 中文模式零开销：不建正则、不装 observer。
  * 保留：画卷题签、闲章、领域单字徽标（政/经/军/文/科/交）——书法篆刻艺术元素，
  *       英文版保留中文原样（如同画作落款），语义由 DOM 侧英文全名承载。
- *       卡牌深层评述（四身份视角 / 三身份境遇 / 精考四段）首版回退中文。
  * ============================================================ */
 (function (global) {
   "use strict";
@@ -3702,69 +3702,86 @@ window.I18N_TR = Object.assign(window.I18N_TR || {}, {
   var lang = "zh";
   try { lang = localStorage.getItem(LANG_KEY) === "en" ? "en" : "zh"; } catch (e) {}
 
-  var keysSorted = null;
-  function sortedKeys() {
-    if (keysSorted) return keysSorted;
-    keysSorted = Object.keys(TR).sort(function (a, b) { return b.length - a.length; });
-    return keysSorted;
+  var ZH_RE = /[\u4e00-\u9fff]/;
+  var RX = null;
+  function escRe(s) { return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"); }
+  function buildRX() {
+    var keys = Object.keys(TR).filter(Boolean).sort(function (a, b) { return b.length - a.length; });
+    RX = new RegExp(keys.map(escRe).join("|"), "g");
   }
 
-  var ZH_RE = /[\u4e00-\u9fff]/;
+  // 翻译缓存：相同文本（卡名/按钮/短语在每次重绘中重复出现）命中即 O(1)
+  var CACHE = Object.create(null);
+  var CACHE_N = 0;
   function tr(s) {
     if (typeof s !== "string" || !s || lang !== "en") return s;
     if (!ZH_RE.test(s)) return s;
-    var keys = sortedKeys();
-    for (var i = 0; i < keys.length; i++) {
-      var k = keys[i];
-      if (s.indexOf(k) >= 0) s = s.split(k).join(TR[k]);
-    }
-    return s;
+    var hit = CACHE[s];
+    if (hit !== undefined) return hit;
+    if (!RX) buildRX();
+    var out = s.replace(RX, function (m) { return TR[m] !== undefined ? TR[m] : m; });
+    if (CACHE_N > 6000) { CACHE = Object.create(null); CACHE_N = 0; }
+    CACHE[s] = out;
+    CACHE_N++;
+    return out;
   }
 
   var ATTRS = ["title", "data-tip-title", "data-tip-body", "placeholder", "aria-label"];
-  function applyDom(root) {
-    if (lang !== "en") return;
-    var r = root || document.body;
-    if (!r) return;
-    applying = true;
-    try {
-      var walker = document.createTreeWalker(r, NodeFilter.SHOW_TEXT, null, false);
+
+  function trText(node) {
+    var v = node.nodeValue;
+    if (v && ZH_RE.test(v)) {
+      var nv = tr(v);
+      if (nv !== v) node.nodeValue = nv;
+    }
+  }
+  function trAttrs(el) {
+    if (!el || !el.getAttribute) return;
+    for (var j = 0; j < ATTRS.length; j++) {
+      var an = ATTRS[j];
+      var av = el.getAttribute(an);
+      if (av && ZH_RE.test(av)) {
+        var nv = tr(av);
+        if (nv !== av) el.setAttribute(an, nv);
+      }
+    }
+  }
+  // 翻译一棵子树（元素/文本/文档片段）
+  function trTree(root) {
+    if (!root) return;
+    if (root.nodeType === 3) { trText(root); return; }
+    if (root.nodeType !== 1 && root.nodeType !== 9 && root.nodeType !== 11) return;
+    if (root.nodeType === 1) trAttrs(root);
+    if (root.querySelectorAll) {
+      var attrSel = ATTRS.map(function (a) { return "[" + a + "]"; }).join(",");
+      var els = root.querySelectorAll(attrSel);
+      for (var i = 0; i < els.length; i++) trAttrs(els[i]);
+    }
+    if (typeof document !== "undefined") {
+      var walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, null, false);
       var node;
-      while ((node = walker.nextNode())) {
-        var v = node.nodeValue;
-        if (v && ZH_RE.test(v)) {
-          var nv = tr(v);
-          if (nv !== v) node.nodeValue = nv;
-        }
-      }
-      var els = r.querySelectorAll ? r.querySelectorAll(ATTRS.map(function (a) { return "[" + a + "]"; }).join(",")) : [];
-      for (var i = 0; i < els.length; i++) {
-        var el = els[i];
-        for (var j = 0; j < ATTRS.length; j++) {
-          var an = ATTRS[j];
-          var av = el.getAttribute(an);
-          if (av && ZH_RE.test(av)) {
-            var nv2 = tr(av);
-            if (nv2 !== av) el.setAttribute(an, nv2);
-          }
-        }
-      }
-    } finally { applying = false; }
+      while ((node = walker.nextNode())) trText(node);
+    }
   }
 
   var applying = false;
-  var pendTimer = null;
-  function scheduleApply() {
-    if (applying || pendTimer) return;
-    pendTimer = setTimeout(function () {
-      pendTimer = null;
-      applyDom(document.body);
-    }, 30);
-  }
-
   function installObserver() {
     if (lang !== "en" || typeof MutationObserver !== "function") return;
-    var obs = new MutationObserver(function (muts) { scheduleApply(); });
+    var obs = new MutationObserver(function (muts) {
+      if (applying) return;
+      applying = true;
+      try {
+        for (var i = 0; i < muts.length; i++) {
+          var m = muts[i];
+          if (m.type === "characterData") {
+            trText(m.target);
+          } else {
+            var added = m.addedNodes;
+            for (var j = 0; j < added.length; j++) trTree(added[j]);
+          }
+        }
+      } finally { applying = false; }
+    });
     obs.observe(document.documentElement, { childList: true, subtree: true, characterData: true });
   }
 
@@ -3800,17 +3817,19 @@ window.I18N_TR = Object.assign(window.I18N_TR || {}, {
     markMode();
     injectLangButton();
     if (lang === "en") {
-      installObserver();
-      applyDom(document.body);
+      trTree(document.body);   // 首屏：同步全量一次
+      installObserver();       // 之后：只处理增量节点
     }
   }
 
-  if (typeof document === "undefined") { /* Node 测试环境 */ } else if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", init); else init();
+  if (typeof document === "undefined") { /* Node 测试环境 */ }
+  else if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", init);
+  else init();
 
   global.SuitangI18N = {
     lang: function () { return lang; },
     tr: tr,
-    applyDom: applyDom,
+    trTree: trTree,
   };
 })(typeof window !== "undefined" ? window : globalThis);
 
