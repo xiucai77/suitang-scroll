@@ -3796,6 +3796,11 @@ window.I18N_TR = Object.assign(window.I18N_TR || {}, {
     document.head.appendChild(st);
   }
 
+  function toggleLang() {
+    try { localStorage.setItem(LANG_KEY, lang === "en" ? "zh" : "en"); } catch (e) {}
+    try { location.reload(); } catch (e) {}
+  }
+
   function injectLangButton() {
     var bar = document.querySelector(".top-btns");
     if (!bar) return;
@@ -3805,17 +3810,46 @@ window.I18N_TR = Object.assign(window.I18N_TR || {}, {
     b.textContent = lang === "en" ? "中文" : "EN";
     b.title = lang === "en" ? "Switch to Chinese" : "Switch to English";
     b.style.fontWeight = "700";
-    b.onclick = function () {
-      try { localStorage.setItem(LANG_KEY, lang === "en" ? "zh" : "en"); } catch (e) {}
-      location.reload();
-    };
+    b.onclick = toggleLang;
     bar.insertBefore(b, bar.firstChild);
+  }
+
+  // 给每个弹窗（开局设置/玩法/计分/回放等）的标题栏注入语言切换按钮：
+  // 全屏遮罩会盖住顶部按钮，没有它就无法在弹窗里切语言。
+  function decorateModal() {
+    if (typeof document === "undefined") return;
+    var h2s = document.querySelectorAll(".modal h2");
+    for (var i = 0; i < h2s.length; i++) {
+      var h2 = h2s[i];
+      if (h2.querySelector("#btnLangModal")) continue;
+      var b = document.createElement("button");
+      b.className = "btn";
+      b.id = "btnLangModal";
+      b.textContent = lang === "en" ? "中文" : "EN";
+      b.title = lang === "en" ? "Switch to Chinese" : "Switch to English";
+      b.style.cssText = "font-weight:700;margin-left:auto;margin-right:8px;flex:0 0 auto";
+      b.onclick = function (ev) { if (ev && ev.stopPropagation) ev.stopPropagation(); toggleLang(); };
+      var cx = h2.querySelector(".close-x");
+      if (cx && cx.parentNode === h2) h2.insertBefore(b, cx);
+      else h2.appendChild(b);
+    }
+  }
+
+  function installModalDecorator() {
+    if (typeof document === "undefined" || typeof MutationObserver !== "function") return;
+    var root = document.getElementById("modalRoot");
+    if (!root) return;
+    // 只观察 #modalRoot 的直接子节点变化（弹窗开/关/重绘时触发），开销极小
+    var obs = new MutationObserver(function () { decorateModal(); });
+    obs.observe(root, { childList: true });
+    decorateModal();
   }
 
   function init() {
     if (typeof document === "undefined") return; // Node/测试环境守卫
     markMode();
     injectLangButton();
+    installModalDecorator();
     if (lang === "en") {
       trTree(document.body);   // 首屏：同步全量一次
       installObserver();       // 之后：只处理增量节点
