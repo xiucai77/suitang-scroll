@@ -33,6 +33,7 @@ any match can be replayed faithfully from its action list.
 ## Credits & thanks
 
 - **Corné van Moorsel, Peter Joustra, Ron van Dalen & Cwali** — original game design
+  — play the original on Board Game Arena: https://boardgamearena.com/gamepanel?game=exhibitiontwentiethcentury
 - **JohnMothra & nalka** — the Board Game Arena implementation that inspired the
   online and replay features
 - Cleveland Museum of Art & The Metropolitan Museum of Art — open-access artwork
